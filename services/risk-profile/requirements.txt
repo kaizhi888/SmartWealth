@@ -1,0 +1,3 @@
+# boto3 is provided by the AWS Lambda Python runtime, but we pin it for local testing.
+# In production you do NOT need to ship boto3 in the zip.
+boto3>=1.34.0

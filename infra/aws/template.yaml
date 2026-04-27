@@ -1,0 +1,166 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  SmartWealth AI - Phase 1
+  HTTP API Gateway -> Lambda (risk profile + Bedrock explanation) -> DynamoDB audit table.
+  Region intended: ap-southeast-1 (Singapore).
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: smartwealth
+    Description: Used as a prefix for all resources.
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-haiku-20240307-v1:0
+    Description: Bedrock model used for explanation generation.
+  StageName:
+    Type: String
+    Default: prod
+
+Resources:
+  # ------------------------------------------------------------------ #
+  # Audit table (one row per AI decision, replayable by judges)        #
+  # ------------------------------------------------------------------ #
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${ProjectName}-audit"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: auditId
+          AttributeType: S
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: auditId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: by-user
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ------------------------------------------------------------------ #
+  # IAM execution role                                                 #
+  # ------------------------------------------------------------------ #
+  RiskProfileRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-risk-profile-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: bedrock-and-ddb
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:Converse
+                Resource: !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/*"
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt AuditTable.Arn
+                  - !Sub "${AuditTable.Arn}/index/*"
+
+  # ------------------------------------------------------------------ #
+  # Lambda function                                                    #
+  # ------------------------------------------------------------------ #
+  RiskProfileFn:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-risk-profile"
+      Runtime: python3.12
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt RiskProfileRole.Arn
+      Timeout: 20
+      MemorySize: 512
+      Environment:
+        Variables:
+          AUDIT_TABLE: !Ref AuditTable
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          LOG_LEVEL: INFO
+      Code:
+        # The deploy script overwrites this with the real zip via `aws lambda update-function-code`.
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {"statusCode": 200, "body": "placeholder - run deploy.ps1"}
+
+  RiskProfileLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${RiskProfileFn}"
+      RetentionInDays: 14
+
+  # ------------------------------------------------------------------ #
+  # HTTP API Gateway (cheaper + simpler than REST API)                 #
+  # ------------------------------------------------------------------ #
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${ProjectName}-api"
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: [POST, OPTIONS, GET]
+        AllowHeaders: ["*"]
+
+  HttpIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt RiskProfileFn.Arn
+      PayloadFormatVersion: "2.0"
+      IntegrationMethod: POST
+
+  RecommendationRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /recommendation"
+      Target: !Sub "integrations/${HttpIntegration}"
+
+  HttpStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: !Ref StageName
+      AutoDeploy: true
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RiskProfileFn
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*"
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL for the SmartWealth API
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+  RecommendationUrl:
+    Description: POST this URL with a UserProfile JSON body
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/recommendation"
+  AuditTableName:
+    Value: !Ref AuditTable
+  LambdaName:
+    Value: !Ref RiskProfileFn

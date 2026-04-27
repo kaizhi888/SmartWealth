@@ -1,0 +1,27 @@
+{
+  "userId": "kumar",
+  "ageRange": "30-34",
+  "incomeRange": "RM 4,500-6,500",
+  "employmentType": "salaried",
+  "monthlySpending": 2900,
+  "savingsLevel": 12500,
+  "emergencyMonths": 4.2,
+  "investmentExperience": "beginner",
+  "riskTolerance": 55,
+  "ethicalPreference": "conventional",
+  "cashflowStability": 88,
+  "goals": [
+    {
+      "goalName": "Home deposit",
+      "targetAmount": 60000,
+      "targetDate": "2028-04-25T00:00:00Z",
+      "priority": "high"
+    },
+    {
+      "goalName": "Family travel",
+      "targetAmount": 8000,
+      "targetDate": "2026-10-25T00:00:00Z",
+      "priority": "medium"
+    }
+  ]
+}
